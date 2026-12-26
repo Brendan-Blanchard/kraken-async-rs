@@ -69,7 +69,9 @@ where
     T: Clone,
 {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.ttl.cmp(&other.ttl)
+        self.ttl
+            .cmp(&other.ttl)
+            .then_with(|| self.id.cmp(&other.id))
     }
 }
 
@@ -111,8 +113,12 @@ where
     /// Insert the provided [TtlEntry] by it's id for future lookup. Entries beyond their ttl are
     /// removed automatically any time the `remove`, `get`, or `contains` methods are called.
     pub fn insert(&mut self, ttl_entry: TtlEntry<K, T>) -> Option<TtlEntry<K, T>> {
-        self.ttls.insert(ttl_entry.clone());
-        self.ids.insert(ttl_entry.id.clone(), ttl_entry)
+        let previous = self.ids.insert(ttl_entry.id.clone(), ttl_entry.clone());
+        if let Some(ref previous) = previous {
+            self.ttls.remove(previous);
+        }
+        self.ttls.insert(ttl_entry);
+        previous
     }
 
     /// Removes an entry manually, returning if the entry was removed.
@@ -121,8 +127,10 @@ where
     ///
     /// This follows the same semantics as [BTreeSet]'s `remove` method.
     pub fn remove(&mut self, ttl_entry: &TtlEntry<K, T>) -> bool {
-        self.ids.remove(&ttl_entry.id);
         let removed = self.ttls.remove(ttl_entry);
+        if removed {
+            self.ids.remove(&ttl_entry.id);
+        }
         self.remove_expired_values();
 
         removed
@@ -256,6 +264,57 @@ mod tests {
         let result = cache.get(&entry_1.id);
         assert!(result.is_some());
         assert_eq!(entry_1, *result.unwrap())
+    }
+
+    #[test]
+    fn test_ttl_cache_expires_distinct_ids_with_same_deadline() {
+        let mut cache = TtlCache::new();
+        for id in ["one", "two"] {
+            cache.insert(TtlEntry {
+                id,
+                ttl: 0,
+                data: (),
+            });
+        }
+        assert!(!cache.contains(&"one"));
+        assert!(!cache.contains(&"two"));
+    }
+
+    #[test]
+    fn test_ttl_cache_retains_replacement_after_original_expiry() {
+        let mut cache = TtlCache::new();
+        let original = TtlEntry {
+            id: "one",
+            ttl: 0,
+            data: 1,
+        };
+        let replaced = TtlEntry {
+            id: "one",
+            ttl: i128::MAX,
+            data: 2,
+        };
+        cache.insert(original);
+        assert_eq!(cache.insert(replaced), Some(original));
+        assert_eq!(cache.get(&"one").unwrap().data, 2);
+    }
+
+    #[test]
+    fn test_ttl_cache_removing_stale_entry_does_not_remove_replacement() {
+        let mut cache = TtlCache::new();
+        let original = TtlEntry {
+            id: "one",
+            ttl: i128::MAX - 1,
+            data: 1,
+        };
+        let replaced = TtlEntry {
+            id: "one",
+            ttl: i128::MAX,
+            data: 2,
+        };
+        cache.insert(original);
+        cache.insert(replaced);
+        assert!(!cache.remove(&original));
+        assert_eq!(cache.get(&"one").unwrap().data, 2);
     }
 
     #[test]
